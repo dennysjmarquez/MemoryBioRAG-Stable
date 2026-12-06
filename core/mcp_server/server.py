@@ -1,4 +1,4 @@
-"""BioRAG MCP Server v34.0 — Memoria compartida OEC via Model Context Protocol.
+"""BioRAG MCP Server — Memoria compartida OEC via Model Context Protocol.
 
 Expone la corteza biologica de BioRAG como herramientas MCP para que
 cualquier IDE/CLI (OpenCode, VS Code, Cursor, Cline) se conecte a la
@@ -68,7 +68,29 @@ from core.mcp_server import search as _mcp_search
 from core.mcp_server.prompt import ORACLE_PROMPT
 
 
-def _build_server():
+# Editorial order for an agent's daily work, not measured call frequency.
+_TOOL_PRIORITY = (
+    # Recall, save, persist, and maintain specific memories.
+    "recordar", "aprender", "consolidar", "actualizar", "vincular",
+    "registrar_correccion", "revisar_correccion", "confirmar_correccion",
+    "feedback", "sustantivos", "agregar_sustantivos", "desvincular",
+    # Inspect the vocabulary and memory before making broader changes.
+    "introspeccion", "listar_categorias", "mapear", "listar_dimensiones_por_tipo",
+    "listar_tipos_dimension", "listar_dimensiones",
+    # Session and multi-agent coordination.
+    "contexto_inicio", "contexto_fin", "leer_mensajes", "comunicar", "marcar_como_leido",
+    # Specialized retrieval configuration.
+    "concept_hub_buscar", "concept_hub_listar", "concept_hub_crear",
+    "concept_hub_agregar_bridges", "concept_hub_eliminar", "concept_hub_cargar_iniciales_tool",
+    # Diagnostics, integrations, and maintenance.
+    "metricas_historial", "hormiguita_estado", "estado_dmn",
+    "sync_status", "export_sync", "export_full", "oraculo_preguntar", "oraculo_inicio",
+    "sueno", "hormiguita", "calibrar", "planificar_actualizacion_sistema",
+)
+_LEGACY_ALIASES = ("buscar", "guardar", "asociar", "estado", "corteza")
+
+
+def _build_server(*, corrections_stdio=False):
     try:
         from mcp.server.fastmcp import FastMCP
     except ImportError as exc:
@@ -78,6 +100,7 @@ def _build_server():
         ) from exc
 
     update_checker = _mcp_updates.UpdateChecker()
+
     VersionAwareFastMCP = _mcp_updates.version_aware_server_class(
         FastMCP,
         update_checker,
@@ -87,11 +110,27 @@ def _build_server():
     # ORACLE_PROMPT va aquí como `instructions`: es el contexto base del agente.
     # FastMCP lo inyecta como system-level context — NO usar como descripción de tool.
     update_instructions = (
-        ORACLE_PROMPT
-        + "\n\nSi recibes una notificación MCP de nueva versión de BioRAG, "
-        "comunícasela al usuario; no actualices ni instales automáticamente."
+        "📢 UPDATE PROTOCOL:\n"
+        "If a tool response contains '[BIORAG UPDATE AVAILABLE]', "
+        "it is MANDATORY to relay that notice to the user in your reply so they know they must run 'biorag update'. "
+        "Notify the user, then handle their request as usual. "
+        "The notice repeats on later tool calls while the database stays out of sync — "
+        "do not treat it as already reported after the first time.\n\n"
+        + ORACLE_PROMPT
+        + "\n\nWhen you receive a BioRAG stable-update notice, tell the user and ask for "
+        "explicit authorization before applying it. Use planificar_actualizacion_sistema "
+        "to inspect the plan, then run its returned CLI command in a separate terminal "
+        "process only after approval. Do not report success until the CLI receipt confirms "
+        "status=ok and the database update ID is verified. If the MCP transport closes, "
+        "inspect the receipt and wait for the host to reconnect; never replace the database."
     )
-    mcp = VersionAwareFastMCP(
+    class OrderedFastMCP(VersionAwareFastMCP):
+        async def list_tools(self):
+            tools = await super().list_tools()
+            priority = {name: i for i, name in enumerate(_TOOL_PRIORITY + _LEGACY_ALIASES)}
+            return sorted(tools, key=lambda tool: (priority.get(tool.name, len(priority)), tool.name))
+
+    mcp = OrderedFastMCP(
         "biorag",
         instructions=update_instructions,
     )
@@ -113,6 +152,14 @@ def _build_server():
     _mcp_prompt.register(mcp)
     _mcp_write.register(mcp)
     _mcp_search.register(mcp)
+    # Keep existing clients working unless the operator opts into the smaller catalog.
+    if os.environ.get("BIORAG_MCP_LEGACY_ALIASES", "1") == "0":
+        for alias in ("buscar", "guardar"):
+            mcp.remove_tool(alias)
+    from core.mcp_server import corrections as _mcp_corrections
+    _mcp_corrections.register(mcp, stdio=corrections_stdio)
+    from core.mcp_server import maintenance as _mcp_maintenance
+    _mcp_maintenance.register(mcp, stdio=corrections_stdio)
 
     return mcp
 
@@ -178,8 +225,20 @@ def main(argv: Optional[list[str]] = None) -> int:
             except ValueError:
                 pass
 
+    # Fail closed until the prior update's exact code/database contract is verified.
+    from core.paths import resolve_db_path
+    from core.update_barrier import runtime_status
+    barrier = runtime_status(resolve_db_path())
+    if not barrier.get("allowed"):
+        sys.stderr.write(
+            "BioRAG MCP startup blocked: an update is incomplete or its safety marker "
+            f"is unreadable ({barrier.get('status')}; {barrier.get('path')}). "
+            "Run the authorized CLI update/recovery procedure and verify its receipt before reconnecting.\n"
+        )
+        return 3
+
     try:
-        server = _build_server()
+        server = _build_server(corrections_stdio=not use_sse)
     except ImportError as exc:
         sys.stderr.write(f"BioRAG MCP: {exc}\n")
         return 2

@@ -1,14 +1,14 @@
 [build-system]
-requires = ["setuptools>=61.0", "wheel"]
+requires = ["setuptools>=77.0", "wheel"]
 build-backend = "setuptools.build_meta"
 
 [project]
 name = "memory-biorag"
-version = "1.2.0"
+version = "1.3.0"
 description = "Persistent cognitive memory for AI agents"
 readme = "README.md"
-requires-python = ">=3.11"
-license = { text = "Apache-2.0" }
+requires-python = ">=3.11,<3.13"
+license = "Apache-2.0"
 authors = [
     { name = "Dennys José Márquez Reyes" }
 ]
@@ -26,10 +26,10 @@ classifiers = [
     "Development Status :: 4 - Beta",
     "Intended Audience :: Developers",
     "Intended Audience :: Science/Research",
-    "License :: OSI Approved :: Apache Software License",
     "Programming Language :: Python :: 3",
     "Programming Language :: Python :: 3.11",
     "Programming Language :: Python :: 3.12",
+    "Operating System :: OS Independent",
     "Topic :: Scientific/Engineering :: Artificial Intelligence"
 ]
 dependencies = [
@@ -39,16 +39,20 @@ dependencies = [
     "mcp==1.30.0",
     "python-dotenv==1.2.3",
     "fastapi==0.141.1",
-    "uvicorn==0.52.4"
+    "uvicorn==0.52.4",
+    "psutil==7.2.2"
 ]
 
 [project.optional-dependencies]
 dev = [
-    "pytest>=7.0.0"
+    "pytest==9.1.1"
+]
+research = [
+    "scipy==1.17.1"
 ]
 
 [project.scripts]
-biorag = "biorag:main"
+biorag = "core.cli:main"
 biorag-mcp = "mcp_server:main"
 
 [tool.setuptools]
@@ -56,13 +60,15 @@ py-modules = ["biorag", "mcp_server", "install", "graph_maintenance_daemon"]
 
 [tool.setuptools.packages.find]
 where = ["."]
-include = ["core*", "db*"]
+include = ["core*", "config*", "middleware*", "db*"]
+
+[tool.setuptools.package-data]
+"core.memory" = ["c3_data/*.json"]
+db = ["hebbian_clusters.json"]
 
 [tool.pytest.ini_options]
 # pythonpath agrega la raíz del proyecto a sys.path automáticamente.
 # Esto permite que `import core` funcione sin exportar PYTHONPATH manualmente.
 pythonpath = ["."]
 testpaths = ["tests"]
-
-[tool.setuptools.package-data]
-db = ["hebbian_clusters.json"]
+faulthandler_timeout = 300
